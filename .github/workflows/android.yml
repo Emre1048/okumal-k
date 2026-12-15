@@ -1,0 +1,106 @@
+name: Android APK
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/tr/gazetem/mobile app/src/main/assets
+          cp index.html app/src/main/assets/index.html
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "BenimGazetem"
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'tr.gazetem.mobile'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'tr.gazetem.mobile'
+              minSdk 24
+              targetSdk 34
+              versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+              versionName "1." + versionCode
+            }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Benim Gazetem" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/tr/gazetem/mobile/MainActivity.java <<'EOF'
+          package tr.gazetem.mobile;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.print.PrintManager;
+          public class MainActivity extends Activity {
+            WebView web;
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              web=new WebView(this);
+              setContentView(web);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setAllowFileAccess(false);
+              web.getSettings().setAllowContentAccess(false);
+              web.setWebChromeClient(new WebChromeClient());
+              web.setWebViewClient(new WebViewClient(){
+                public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r){
+                  if(r.getUrl().toString().equals("https://appassets.androidplatform.net/index.html")){
+                    try{return new WebResourceResponse("text/html","UTF-8",getAssets().open("index.html"));}catch(Exception e){}
+                  }
+                  return null;
+                }
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){
+                  if(!r.isForMainFrame())return false;
+                  Uri u=r.getUrl();
+                  if("https://appassets.androidplatform.net/index.html".equals(u.toString()))return false;
+                  if("https".equals(u.getScheme()))try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception e){}
+                  return true;
+                }
+                public void onPageFinished(WebView v,String url){v.evaluateJavascript("window.print=function(){NativePrint.printPage()}",null);}
+              });
+              web.addJavascriptInterface(new Object(){@JavascriptInterface public void printPage(){runOnUiThread(()->{PrintManager p=(PrintManager)getSystemService(PRINT_SERVICE);p.print("Benim Gazetem",web.createPrintDocumentAdapter("Benim Gazetem"),null);});}},"NativePrint");
+              web.loadUrl("https://appassets.androidplatform.net/index.html");
+            }
+            @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
+          }
+          EOF
+      - name: Build
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk BenimGazetem.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BenimGazetem
+          path: BenimGazetem.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${GITHUB_RUN_NUMBER}" BenimGazetem.apk --title "Benim Gazetem v${GITHUB_RUN_NUMBER}" --notes "Android test build. API backend required. Debug signing is not stable across runners."
